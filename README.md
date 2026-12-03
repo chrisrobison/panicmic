@@ -14,6 +14,90 @@ catalog, their queue, their branding, their singers — independent of which
 venue they happen to be working. The marketing site and self-serve signup
 live on the apex (`panicmic.com`); KJ traffic resolves by subdomain.
 
+## Status and verification
+
+Status: **working prototype**. Production deployment and customer adoption have not been verified.
+
+What has been run and observed (PHP 8.2.35, MariaDB 10.7.8, throwaway local database):
+
+- The setup steps below (`migrate.php super`, `seed.php`, `php -S`) completed, and the tenant, signup, KJ console, projection display and super-admin pages rendered. The screenshots below came from that run, using the seeded demo tenants plus three queue entries added by hand with made-up singer names.
+- `make lint` (`php -l` over `src/`, `public/`, `scripts/`): clean.
+- `make test` (PHPUnit 11.5.55, with a local MariaDB reachable): `OK (227 tests, 485 assertions)`.
+- `make stan` (PHPStan 2.1.55): `[OK] No errors`.
+
+Not verified:
+
+- The Playwright browser tests (`make test-browser`) were not run.
+- The WebSocket daemon (`scripts/ws-server.php`), Stripe billing, Postmark mail, YouTube and Last.fm integrations, and multi-screen synchronised playback were not exercised. The Stripe, mail, YouTube and Last.fm keys were left empty.
+- Self-serve signup provisioning (creating a new tenant database) was not exercised; only the signup form was loaded.
+- Production use and customer adoption.
+
+## Screenshots
+
+Captured from the running app against seeded demo data (tenants "Bluebird Bar" and "Neon Room"; singers Alex, Sam and Jordan were entered by hand). Song titles come from the seed catalog.
+
+![KJ console dashboard for the Bluebird Bar demo tenant, showing the rotation queue with three requests](docs/screenshots/kj-dashboard.png)
+
+![Crowd projection display showing the up-next singer, the singer queue with wait estimates and a join QR code](docs/screenshots/display.png)
+
+![Super-admin tenants list showing the two seeded demo tenants, their domains and databases](docs/screenshots/super-admin-tenants.png)
+
+![Self-serve signup form for creating a KJ account and subdomain](docs/screenshots/signup.png)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser[KJ console / singer pages / display] --> FC[public/index.php<br/>front controller]
+  FC --> TC[Tenant/TenantContext<br/>host to tenant]
+  TC --> Super[(super DB<br/>tenants, domains, billing, shared catalog)]
+  TC --> TDB[(per-tenant DB<br/>one per KJ)]
+  FC --> Ctl[src/Http controllers]
+  Ctl --> Svc[src/Services<br/>Queue, Session, Display, Stripe, Catalog...]
+  Svc --> TDB
+  Svc --> Bus[EventBus<br/>realtime_events table]
+  Bus -->|polled via /api/events| Browser
+  WS[scripts/ws-server.php<br/>optional WebSocket daemon] -.->|display sync| Browser
+  Svc -->|Checkout + webhook| Stripe[(Stripe)]
+  Signup[SignupService + TenantProvisioner] -->|creates DB + subdomain| TDB
+```
+
+Tenants are selected by hostname; each KJ gets an isolated database, while tenants, domains, billing and the shared song catalog live in a separate super database. Without the WebSocket daemon, displays fall back to short-polling (see "WebSocket Display Sync").
+
+## Quick start
+
+Versions used for the check: PHP 8.2.35, MariaDB 10.7.8 (a private local instance on a non-default port).
+
+```bash
+cp .env.example .env        # then set SUPER_DB_*/TENANT_DB_* port/credentials for your database
+mysql -uroot -e "CREATE DATABASE panicmic_super CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+php scripts/migrate.php super    # applied 9 migrations
+php scripts/seed.php             # "Seeded super admin and demo tenants."
+php -S 127.0.0.1:8000 -t public
+```
+
+The tenant is chosen from the `Host` header, so `bluebird.panicmic.com:8000` must resolve to your machine (hosts-file entries as in "Setup" below). In the check, this was done with a browser host-resolver rule instead of editing `/etc/hosts`. The remaining setup (hosts file, seeded logins, WebSocket daemon) follows the existing "Setup" section.
+
+## Tests
+
+```bash
+make tools   # downloads phpunit.phar and phpstan.phar, verifies pinned SHA256
+make lint
+make test    # PHPUnit; DB-backed tests need a reachable MySQL/MariaDB from .env
+make stan
+```
+
+Observed: `make lint` clean, `make test` reported `OK (227 tests, 485 assertions)`, `make stan` reported no errors. The test bootstrap creates its own `panicmic_test_*` schemas, so use a disposable database server. `make test-browser` (Playwright) needs `npm install` and was not run.
+
+## Limitations
+
+- Licensed karaoke provider integrations (KaraFun, Stingray) are stored as URLs only (see `TODO.md`).
+- No error tracker or log aggregation (see `TODO.md`).
+- The per-tenant CSV song importer is not yet written (see `TODO.md`).
+- Database-per-tenant isolation requires provisioning and migrating every tenant.
+- Production use and customer adoption are not verified.
+- Despite the "Panic" prefix, this is a karaoke product for KJs, not a venue-operations tool.
+
 ## Features
 
 - Hostname-based tenant resolution and per-tenant PDO connections — one
